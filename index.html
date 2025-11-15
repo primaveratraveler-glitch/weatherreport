@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>郵便番号から住所検索</title>
+    <style>
+      body {
+        font-family: "Segoe UI", sans-serif;
+        margin: 0;
+        padding: 2rem;
+        background: #f7f9fc;
+        color: #1f2933;
+      }
+
+      h1 {
+        margin-bottom: 1rem;
+      }
+
+      .card {
+        max-width: 480px;
+        margin: 0 auto;
+        padding: 1.5rem;
+        background: #ffffff;
+        border-radius: 12px;
+        box-shadow: 0 10px 30px rgba(15, 23, 42, 0.1);
+      }
+
+      form {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+      }
+
+      label {
+        font-weight: 600;
+      }
+
+      input[type="text"] {
+        padding: 0.75rem 1rem;
+        font-size: 1rem;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        transition: border-color 0.2s ease;
+      }
+
+      input[type="text"]:focus {
+        border-color: #3b82f6;
+        outline: none;
+        box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.2);
+      }
+
+      button {
+        padding: 0.75rem 1rem;
+        font-size: 1rem;
+        background: #2563eb;
+        color: #ffffff;
+        border: none;
+        border-radius: 8px;
+        cursor: pointer;
+        transition: background 0.2s ease;
+      }
+
+      button:hover {
+        background: #1e40af;
+      }
+
+      .results,
+      .error,
+      .loading {
+        margin-top: 1.25rem;
+        padding: 1rem;
+        border-radius: 8px;
+      }
+
+      .results {
+        background: #eff6ff;
+        border: 1px solid #bfdbfe;
+      }
+
+      .error {
+        background: #fee2e2;
+        border: 1px solid #fca5a5;
+        color: #b91c1c;
+      }
+
+      .loading {
+        background: #fef3c7;
+        border: 1px solid #fcd34d;
+        color: #92400e;
+      }
+
+      .info {
+        background: #e0f2fe;
+        border: 1px solid #7dd3fc;
+        color: #0c4a6e;
+      }
+
+      dl {
+        margin: 0;
+      }
+
+      dt {
+        font-weight: 600;
+        margin-top: 0.5rem;
+      }
+
+      dd {
+        margin: 0;
+      }
+
+      #map-container {
+        margin-top: 1.5rem;
+        border-radius: 12px;
+        border: 1px solid #cbd5e1;
+        background: #ffffff;
+        overflow: hidden;
+      }
+
+      #map {
+        width: 100%;
+        height: 320px;
+      }
+
+      .map-message {
+        margin: 0;
+        padding: 0.75rem 1rem;
+        border-top: 1px solid #e2e8f0;
+        font-size: 0.95rem;
+      }
+    </style>
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    />
+  </head>
+  <body>
+    <div class="card">
+      <h1>郵便番号から住所検索</h1>
+      <form id="postal-form">
+        <label for="postal-code">郵便番号（ハイフン無し7桁）</label>
+        <input
+          id="postal-code"
+          name="postal-code"
+          type="text"
+          inputmode="numeric"
+          pattern="\d{7}"
+          placeholder="例: 1000001"
+          maxlength="7"
+          required
+        />
+        <button type="submit">検索する</button>
+      </form>
+      <div id="feedback" aria-live="polite"></div>
+      <div id="map-container">
+        <div id="map" role="presentation"></div>
+        <p
+          id="map-message"
+          class="map-message info"
+          aria-live="polite"
+        >
+          郵便番号を検索すると地図が表示されます。
+        </p>
+      </div>
+    </div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+      const form = document.getElementById("postal-form");
+      const postalInput = document.getElementById("postal-code");
+      const feedback = document.getElementById("feedback");
+      const mapMessage = document.getElementById("map-message");
+
+      const ZIPCLOUD_ENDPOINT = "https://zipcloud.ibsnet.co.jp/api/search";
+      const GSI_ADDRESS_ENDPOINT =
+        "https://msearch.gsi.go.jp/address-search/AddressSearch";
+
+      let mapInstance = null;
+      let mapMarker = null;
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const postalCode = postalInput.value.trim();
+
+        feedback.innerHTML = "";
+
+        if (!/^\d{7}$/.test(postalCode)) {
+          showError("郵便番号は7桁の数字で入力してください。");
+          setMapMessage(
+            "info",
+            "正しい郵便番号を入力すると地図が表示されます。"
+          );
+          return;
+        }
+
+        showLoading("検索中です…");
+        setMapMessage("loading", "地図を検索中です…");
+
+        try {
+          const response = await fetch(
+            `${ZIPCLOUD_ENDPOINT}?zipcode=${encodeURIComponent(postalCode)}`
+          );
+
+          if (!response.ok) {
+            throw new Error(`HTTPエラー: ${response.status}`);
+          }
+
+          const data = await response.json();
+
+          if (data.status !== 200 || !data.results) {
+            showError(data.message || "該当する住所が見つかりませんでした。");
+            setMapMessage(
+              "error",
+              "該当する住所が見つからなかったため地図を表示できません。"
+            );
+            return;
+          }
+
+          const result = data.results[0];
+          renderResults(result);
+          await updateMap(result);
+        } catch (error) {
+          console.error(error);
+          showError("住所検索中にエラーが発生しました。通信状況を確認してください。");
+          setMapMessage(
+            "error",
+            "地図の取得中にエラーが発生しました。時間をおいて再度お試しください。"
+          );
+        }
+      });
+
+      function showLoading(message) {
+        feedback.innerHTML = `<div class="loading">${message}</div>`;
+      }
+
+      function showError(message) {
+        feedback.innerHTML = `<div class="error">${message}</div>`;
+      }
+
+      function renderResults(result) {
+        const { zipcode, address1, address2, address3, kana1, kana2, kana3 } = result;
+        feedback.innerHTML = `
+          <div class="results">
+            <h2>検索結果</h2>
+            <dl>
+              <dt>郵便番号</dt>
+              <dd>${zipcode}</dd>
+              <dt>住所</dt>
+              <dd>${address1}${address2}${address3}</dd>
+              <dt>ふりがな</dt>
+              <dd>${kana1}${kana2}${kana3}</dd>
+            </dl>
+          </div>
+        `;
+      }
+
+      async function updateMap(result) {
+        const addressQuery = `${result.address1 || ""}${
+          result.address2 || ""
+        }${result.address3 || ""}`.trim();
+
+        if (!addressQuery) {
+          setMapMessage(
+            "error",
+            "住所情報が不足しているため地図を表示できません。"
+          );
+          return;
+        }
+
+        const queryUrl = `${GSI_ADDRESS_ENDPOINT}?q=${encodeURIComponent(
+          addressQuery
+        )}`;
+
+        try {
+          const locationResponse = await fetch(queryUrl);
+
+          if (!locationResponse.ok) {
+            throw new Error(`HTTPエラー: ${locationResponse.status}`);
+          }
+
+          const candidates = await locationResponse.json();
+
+          if (!Array.isArray(candidates) || candidates.length === 0) {
+            setMapMessage(
+              "error",
+              "地図で該当する場所が見つかりませんでした。"
+            );
+            removeMap();
+            return;
+          }
+
+          const { coordinates } = candidates[0].geometry;
+          const longitude = coordinates[0];
+          const latitude = coordinates[1];
+
+          ensureMap(latitude, longitude);
+
+          mapMarker.bindPopup(
+            `${result.address1 || ""}${result.address2 || ""}${
+              result.address3 || ""
+            }`
+          );
+          mapMarker.openPopup();
+
+          setMapMessage(
+            "info",
+            `${result.address1 || ""}${result.address2 || ""}${
+              result.address3 || ""
+            } 周辺の地図です。`
+          );
+        } catch (error) {
+          console.error(error);
+          removeMap();
+          setMapMessage(
+            "error",
+            "地図の取得中にエラーが発生しました。時間をおいて再度お試しください。"
+          );
+        }
+      }
+
+      function ensureMap(latitude, longitude) {
+        if (!mapInstance) {
+          mapInstance = L.map("map", {
+            zoomControl: false,
+          }).setView([latitude, longitude], 16);
+
+          L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+            maxZoom: 19,
+            attribution:
+              '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+          }).addTo(mapInstance);
+
+          mapMarker = L.marker([latitude, longitude]).addTo(mapInstance);
+        } else {
+          mapInstance.setView([latitude, longitude], 16);
+
+          if (!mapMarker) {
+            mapMarker = L.marker([latitude, longitude]).addTo(mapInstance);
+          } else {
+            mapMarker.setLatLng([latitude, longitude]);
+          }
+        }
+      }
+
+      function removeMap() {
+        if (mapInstance) {
+          mapInstance.remove();
+          mapInstance = null;
+          mapMarker = null;
+        }
+      }
+
+      function setMapMessage(type, message) {
+        if (!mapMessage) return;
+        const baseClass = "map-message";
+        mapMessage.className = type ? `${baseClass} ${type}` : baseClass;
+        mapMessage.textContent = message;
+      }
+    </script>
+  </body>
+</html>
